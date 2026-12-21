@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -50,5 +51,88 @@ func TestCacheAbsorbsPolling(t *testing.T) {
 	again, _ := a.Status(context.Background(), "o/r#1")
 	if p.status != 2 || again != first {
 		t.Fatalf("depois do TTL deveria consultar de novo (chamadas=%d)", p.status)
+	}
+}
+
+type writingProvider struct {
+	countingProvider
+	posts    []string
+	resolved map[int64]bool
+}
+
+func (w *writingProvider) Comment(_ context.Context, _ forge.PRRef, body string) (forge.Posted, error) {
+	w.posts = append(w.posts, "conv:"+body)
+	return forge.Posted{ID: 1, URL: "u1"}, nil
+}
+
+func (w *writingProvider) Reply(_ context.Context, _ forge.PRRef, id int64, body string) (forge.Posted, error) {
+	w.posts = append(w.posts, fmt.Sprintf("%d:%s", id, body))
+	return forge.Posted{ID: 2, URL: "u2"}, nil
+}
+
+func (w *writingProvider) SetResolved(_ context.Context, _ forge.PRRef, id int64, r bool) error {
+	w.resolved[id] = r
+	return nil
+}
+
+func TestWritesValidateAndInvalidateCache(t *testing.T) {
+	w := &writingProvider{resolved: map[int64]bool{}}
+	a := New(oneHost{w})
+	ctx := context.Background()
+
+	for _, bad := range []struct {
+		id   int64
+		body string
+		want string
+	}{{0, "  \n ", "vazio"}, {-1, "x", "inválido"}, {0, strings.Repeat("é", maxBody+1), "limite"}} {
+		if _, err := a.Reply(ctx, "o/r#1", bad.id, bad.body); err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Errorf("%q: %v", bad.want, err)
+		}
+	}
+	if _, err := a.Resolve(ctx, "o/r#1", 0, true); err == nil {
+		t.Error("resolve sem id deveria falhar")
+	}
+	if len(w.posts) != 0 {
+		t.Fatalf("validação deveria barrar antes da plataforma: %v", w.posts)
+	}
+
+	_, _ = a.Status(ctx, "o/r#1")
+	_, _ = a.Status(ctx, "o/other#9")
+	out, err := a.Reply(ctx, "o/r#1", 0, " oi ")
+	if err != nil || out != "publicado #1 na conversa de o/r#1: u1" {
+		t.Fatalf("%q %v", out, err)
+	}
+	if out, _ := a.Reply(ctx, "o/r#1", 55, "feito"); !strings.Contains(out, "thread do #55") {
+		t.Errorf("%q", out)
+	}
+	// cada escrita, isoladamente, precisa derrubar o cache do PR e só dele
+	for name, write := range map[string]func() error{
+		"reply":   func() error { _, err := a.Reply(ctx, "o/r#1", 55, "feito"); return err },
+		"resolve": func() error { _, err := a.Resolve(ctx, "o/r#1", 55, true); return err },
+	} {
+		_, _ = a.Status(ctx, "o/r#1")
+		_, _ = a.Status(ctx, "o/other#9")
+		before := w.status
+		if err := write(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, _ = a.Status(ctx, "o/r#1")
+		_, _ = a.Status(ctx, "o/other#9")
+		if w.status != before+1 {
+			t.Errorf("%s: só o PR escrito deveria perder o cache (chamadas novas: %d)", name, w.status-before)
+		}
+	}
+	if !w.resolved[55] {
+		t.Error("resolve não chegou ao provider")
+	}
+	if strings.Join(w.posts, "|") != "conv:oi|55:feito|55:feito" {
+		t.Errorf("posts: %v", w.posts)
+	}
+}
+
+func TestWriteUnsupported(t *testing.T) {
+	a := New(oneHost{&countingProvider{}})
+	if _, err := a.Reply(context.Background(), "o/r#1", 0, "x"); err == nil || !strings.Contains(err.Error(), "não aceita escrita") {
+		t.Errorf("%v", err)
 	}
 }

@@ -83,7 +83,7 @@ func (r *Registry) For(host string) (forge.Provider, error) {
 	case host == r.giteaHost && r.gitea != nil:
 		p = r.gitea
 	case r.githubHosts[host]:
-		p = &github.Client{Endpoint: github.EndpointFor(host), Token: r.githubToken(host)}
+		p = &github.Client{Endpoint: github.EndpointFor(host), REST: github.RESTFor(host), Token: r.githubToken(host)}
 	default:
 		return nil, fmt.Errorf("host %q não configurado; conhecidos: %s", host, strings.Join(r.Hosts(), ", "))
 	}

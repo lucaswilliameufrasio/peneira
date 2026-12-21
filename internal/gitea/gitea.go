@@ -3,6 +3,7 @@
 package gitea
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,39 +28,80 @@ type Client struct {
 
 var errNotFound = errors.New("não encontrado")
 
-func (c *Client) get(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+"/api/v1"+path, nil)
+// open faz a requisição autenticada e traduz os erros. Em sucesso, quem chama fecha o corpo.
+func (c *Client) open(ctx context.Context, method, path string, payload any) (*http.Response, error) {
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+"/api/v1"+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "token "+c.Token)
 	}
 	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
+		hc = &http.Client{Timeout: 30 * time.Second}
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("gitea indisponível: %w", err)
+		return nil, fmt.Errorf("gitea indisponível: %w", err)
+	}
+	if resp.StatusCode < 300 {
+		return resp, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return nil, errNotFound
+	case http.StatusUnauthorized:
+		return nil, fmt.Errorf("gitea recusou o token (401); confira PENEIRA_GITEA_TOKEN_FILE")
+	case http.StatusForbidden:
+		return nil, fmt.Errorf("gitea negou acesso (403) a %s %s", method, path)
+	}
+	return nil, fmt.Errorf("gitea respondeu %d em %s %s: %s", resp.StatusCode, method, path, apiMessage(msg))
+}
+
+// apiMessage extrai o campo "message" do erro do Gitea, quando houver.
+func apiMessage(b []byte) string {
+	var e struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(b, &e) == nil && e.Message != "" {
+		return e.Message
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func (c *Client) do(ctx context.Context, method, path string, payload, out any) error {
+	resp, err := c.open(ctx, method, path, payload)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return err
 	}
-	switch {
-	case resp.StatusCode == http.StatusNotFound:
-		return errNotFound
-	case resp.StatusCode == http.StatusUnauthorized:
-		return fmt.Errorf("gitea recusou o token (401); confira PENEIRA_GITEA_TOKEN_FILE")
-	case resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("gitea negou acesso (403) a %s", path)
-	case resp.StatusCode >= 300:
-		return fmt.Errorf("gitea respondeu %d em %s", resp.StatusCode, path)
+	if out == nil || len(body) == 0 {
+		return nil
 	}
 	return json.Unmarshal(body, out)
+}
+
+func (c *Client) get(ctx context.Context, path string, out any) error {
+	return c.do(ctx, http.MethodGet, path, nil, out)
 }
 
 // getAll pagina até acabar (limite de segurança: 10 páginas de 50).

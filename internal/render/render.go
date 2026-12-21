@@ -338,3 +338,41 @@ func List(repo forge.Repo, prs []forge.PullRequest) string {
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
+
+// Logs mostra o final do log de cada check que falhou, já limpo.
+func Logs(ref forge.PRRef, fl forge.FailedLogs, filter string) string {
+	var b strings.Builder
+	total := len(fl.Logs) + fl.Skipped
+	if total == 0 {
+		fmt.Fprintf(&b, "%s head %s — nenhum check falhando", ref, short(fl.PR.HeadSHA))
+		if filter != "" {
+			fmt.Fprintf(&b, " com %q no nome", filter)
+		}
+		return b.String()
+	}
+	fmt.Fprintf(&b, "%s head %s — %d check(s) falhando\n", ref, short(fl.PR.HeadSHA), total)
+	for _, lg := range fl.Logs {
+		fmt.Fprintf(&b, "== %s", lg.Name)
+		if lg.State != "" {
+			fmt.Fprintf(&b, " (%s)", lg.State)
+		}
+		if lg.URL != "" {
+			b.WriteString(" " + lg.URL)
+		}
+		b.WriteString("\n")
+		if lg.Note != "" {
+			b.WriteString(lg.Note + "\n")
+			continue
+		}
+		if lg.Omitted > 0 {
+			fmt.Fprintf(&b, "(%d linha(s) anteriores omitidas)\n", lg.Omitted)
+		}
+		for _, l := range lg.Lines {
+			b.WriteString(l + "\n")
+		}
+	}
+	if fl.Skipped > 0 {
+		fmt.Fprintf(&b, "mais %d check(s) falhando sem log buscado; filtre pelo nome para ver outro\n", fl.Skipped)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}

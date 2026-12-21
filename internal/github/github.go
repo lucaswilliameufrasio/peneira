@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,8 +18,10 @@ import (
 type Client struct {
 	// Endpoint é a URL do GraphQL (https://api.github.com/graphql ou https://host/api/graphql).
 	Endpoint string
-	Token    func(ctx context.Context) (string, error)
-	HTTP     *http.Client
+	// REST é a raiz da API REST (https://api.github.com ou https://host/api/v3).
+	REST  string
+	Token func(ctx context.Context) (string, error)
+	HTTP  *http.Client
 }
 
 // EndpointFor devolve a URL GraphQL de github.com ou de um GitHub Enterprise Server.
@@ -29,43 +32,94 @@ func EndpointFor(host string) string {
 	return "https://" + host + "/api/graphql"
 }
 
-func (c *Client) query(ctx context.Context, q string, vars map[string]any, out any) error {
+// RESTFor devolve a raiz REST de github.com ou de um GitHub Enterprise Server.
+func RESTFor(host string) string {
+	if host == "" || host == forge.DefaultHost {
+		return "https://api.github.com"
+	}
+	return "https://" + host + "/api/v3"
+}
+
+// maxBody limita o que se lê de uma resposta JSON; logs são lidos do fim (ver tail.go).
+const maxBody = 16 << 20
+
+// do faz a requisição autenticada e traduz os erros HTTP. Em sucesso, quem chama fecha o corpo.
+func (c *Client) do(ctx context.Context, method, url string, payload any) (*http.Response, error) {
 	tok, err := c.Token(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	payload, err := json.Marshal(map[string]any{"query": q, "variables": vars})
-	if err != nil {
-		return err
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "peneira")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
+		hc = &http.Client{Timeout: 30 * time.Second}
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("GitHub indisponível: %w", err)
+		return nil, fmt.Errorf("GitHub indisponível: %w", err)
+	}
+	if resp.StatusCode < 300 {
+		return resp, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+		return nil, fmt.Errorf("GitHub recusou o token (401); confira GITHUB_TOKEN ou `gh auth status`")
+	case resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0":
+		return nil, fmt.Errorf("cota do GitHub esgotada (%d); reset em %s", resp.StatusCode, resp.Header.Get("X-RateLimit-Reset"))
+	case resp.StatusCode == http.StatusForbidden:
+		return nil, fmt.Errorf("GitHub negou a operação (403), falta permissão: %s", firstLine(data))
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, errNotFound
+	}
+	return nil, fmt.Errorf("GitHub respondeu %d: %s", resp.StatusCode, firstLine(data))
+}
+
+func (c *Client) send(ctx context.Context, method, url string, payload any) ([]byte, error) {
+	resp, err := c.do(ctx, method, url, payload)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return io.ReadAll(io.LimitReader(resp.Body, maxBody))
+}
+
+var errNotFound = errors.New("GitHub respondeu 404")
+
+func (c *Client) rest(ctx context.Context, method, path string, payload, out any) error {
+	data, err := c.send(ctx, method, strings.TrimRight(c.REST, "/")+path, payload)
 	if err != nil {
 		return err
 	}
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized:
-		return fmt.Errorf("GitHub recusou o token (401); confira GITHUB_TOKEN ou `gh auth status`")
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
-		return fmt.Errorf("GitHub negou a chamada (%d), provavelmente cota esgotada; reset em %s",
-			resp.StatusCode, resp.Header.Get("X-RateLimit-Reset"))
-	case resp.StatusCode >= 300:
-		return fmt.Errorf("GitHub respondeu %d: %s", resp.StatusCode, firstLine(body))
+	if out == nil || len(data) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+func (c *Client) query(ctx context.Context, q string, vars map[string]any, out any) error {
+	data, err := c.send(ctx, http.MethodPost, c.Endpoint, map[string]any{"query": q, "variables": vars})
+	if err != nil {
+		return err
 	}
 	var env struct {
 		Data   json.RawMessage `json:"data"`
@@ -73,7 +127,7 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any, out a
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	if err := json.Unmarshal(body, &env); err != nil {
+	if err := json.Unmarshal(data, &env); err != nil {
 		return fmt.Errorf("resposta do GitHub ilegível: %w", err)
 	}
 	if len(env.Errors) > 0 {

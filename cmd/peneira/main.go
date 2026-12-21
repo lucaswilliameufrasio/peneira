@@ -5,8 +5,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,15 +24,21 @@ var version = "dev"
 const usage = `peneira — estado e comentários de PR no GitHub e no Gitea, em texto curto.
 
 uso:
-  peneira mcp                              servidor MCP via stdio
-  peneira status <owner/repo#N | URL>      pronto para merge? por quê?
-  peneira comments [-resolved] [-full] <owner/repo#N | URL>
+  peneira mcp [-write]                     servidor MCP via stdio (-write expõe pr_reply e pr_resolve)
+  peneira status <pr>                      pronto para merge? por quê?
+  peneira comments [-resolved] [-full] <pr>
   peneira list [-limit N] <owner/repo>     PRs abertos
+  peneira logs [-check nome] [-lines N] <pr>   final do log dos checks que falharam
+  peneira reply [-to ID] <pr> <texto|->    publica na conversa ou na thread do comentário ID
+  peneira resolve|unresolve <pr> <ID>      resolve ou reabre a thread do comentário ID
+
+<pr> é owner/repo#N, host/owner/repo#N ou a URL do PR.
   peneira hosts                            hosts configurados
   peneira version
 
 ambiente: GITHUB_TOKEN|GH_TOKEN (ou gh auth), PENEIRA_GITHUB_HOSTS,
-          PENEIRA_GITEA_URL, PENEIRA_GITEA_TOKEN_FILE|PENEIRA_GITEA_TOKEN`
+          PENEIRA_GITEA_URL, PENEIRA_GITEA_TOKEN_FILE|PENEIRA_GITEA_TOKEN,
+          PENEIRA_WRITE=1 (equivale a mcp -write)`
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -59,7 +67,44 @@ func run(args []string) error {
 	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "mcp":
-		return mcpserver.New(a, version).Run(ctx, &mcp.StdioTransport{})
+		fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+		write := fs.Bool("write", os.Getenv("PENEIRA_WRITE") == "1", "expõe pr_reply e pr_resolve")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		return mcpserver.New(a, version, mcpserver.Options{Write: *write}).Run(ctx, &mcp.StdioTransport{})
+	case "logs":
+		fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+		check := fs.String("check", "", "só checks cujo nome contém este texto")
+		lines := fs.Int("lines", 40, "linhas finais de cada log")
+		if err := fs.Parse(rest); err != nil || fs.NArg() != 1 {
+			return fmt.Errorf("uso: peneira logs [-check nome] [-lines N] <pr>")
+		}
+		return output(a.CheckLogs(ctx, fs.Arg(0), *check, *lines))
+	case "reply":
+		fs := flag.NewFlagSet("reply", flag.ContinueOnError)
+		to := fs.Int64("to", 0, "id do comentário de código a responder")
+		if err := fs.Parse(rest); err != nil || fs.NArg() != 2 {
+			return fmt.Errorf("uso: peneira reply [-to ID] <pr> <texto|->")
+		}
+		body := fs.Arg(1)
+		if body == "-" {
+			raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+			if err != nil {
+				return err
+			}
+			body = string(raw)
+		}
+		return output(a.Reply(ctx, fs.Arg(0), *to, body))
+	case "resolve", "unresolve":
+		if len(rest) != 2 {
+			return fmt.Errorf("uso: peneira %s <pr> <id do comentário>", cmd)
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(rest[1], "#"), 10, 64)
+		if err != nil {
+			return fmt.Errorf("id de comentário inválido: %q", rest[1])
+		}
+		return output(a.Resolve(ctx, rest[0], id, cmd == "resolve"))
 	case "hosts":
 		fmt.Println(strings.Join(reg.Hosts(), "\n"))
 		return nil

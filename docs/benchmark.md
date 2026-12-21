@@ -37,7 +37,8 @@ Abordagens:
 | GitHub oficial `--toolsets pull_requests,actions` | 14 | 5 450 |
 | GitHub oficial `--toolsets all` | 96 | 29 907 |
 | Gitea oficial | 48 | 10 621 |
-| **peneira** | 3 | **397** |
+| **peneira** (só leitura) | 4 | **551** |
+| **peneira** `-write` | 6 | 841 |
 
 ## Por operação (tokens; chamadas entre parênteses)
 
@@ -72,6 +73,14 @@ No Gitea oficial, `get_review_comments` exige `review_id`: ler as threads custa 
 
 ⚠️ não mostra se cada thread está resolvida. ❌ responde "MERGEABLE CLEAN" sem nenhuma das 12 threads
 abertas, incluindo achados HIGH: barato por estar incompleto.
+
+### Por que o check falhou? (github-mcp-server#4008, job "Analyze (go)")
+
+| abordagem | chamadas | tokens | contém o erro? |
+|---|---|---|---|
+| oficial: `get_check_runs` + `get_job_logs` padrão (500 linhas) | 2 | 2 218 + 27 587 | sim, no meio |
+| oficial: `get_check_runs` + `get_job_logs tail_lines=40` | 2 | 2 218 + 1 860 | **não**: as 40 linhas finais são limpeza pós-job |
+| peneira `pr_check_logs check=go` (40 linhas) | 1 | 1 723 | sim, na última linha |
 
 ## Cota da API
 

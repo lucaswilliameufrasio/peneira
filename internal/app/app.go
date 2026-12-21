@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -110,5 +111,114 @@ func (a *App) List(ctx context.Context, repo string, limit int) (string, error) 
 			return "", err
 		}
 		return render.List(r, prs), nil
+	})
+}
+
+// maxBody é o limite de tamanho de comentário do GitHub; vale para as duas plataformas.
+const maxBody = 65536
+
+func (a *App) writer(ref forge.PRRef) (forge.Writer, error) {
+	p, err := a.provider(ref.Repo.Host)
+	if err != nil {
+		return nil, err
+	}
+	w, ok := p.(forge.Writer)
+	if !ok {
+		return nil, fmt.Errorf("%s não aceita escrita", ref.Repo.Host)
+	}
+	return w, nil
+}
+
+// invalidate descarta o cache do PR e da listagem do repositório depois de uma escrita, para a
+// próxima leitura já mostrar a mudança.
+func (a *App) invalidate(ref forge.PRRef) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k := range a.cache {
+		parts := strings.SplitN(k, "|", 3)
+		if len(parts) >= 2 && (parts[1] == ref.String() || parts[0] == "list" && parts[1] == ref.Repo.String()) {
+			delete(a.cache, k)
+		}
+	}
+}
+
+// Reply publica na conversa do PR (commentID 0) ou responde na thread do comentário de código.
+func (a *App) Reply(ctx context.Context, pr string, commentID int64, body string) (string, error) {
+	ref, err := forge.ParsePR(pr)
+	if err != nil {
+		return "", err
+	}
+	body = strings.TrimSpace(body)
+	switch {
+	case body == "":
+		return "", fmt.Errorf("comentário vazio")
+	case len([]rune(body)) > maxBody:
+		return "", fmt.Errorf("comentário com %d caracteres; o limite é %d", len([]rune(body)), maxBody)
+	case commentID < 0:
+		return "", fmt.Errorf("id de comentário inválido: %d", commentID)
+	}
+	w, err := a.writer(ref)
+	if err != nil {
+		return "", err
+	}
+	var p forge.Posted
+	where := "na conversa de " + ref.String()
+	if commentID == 0 {
+		p, err = w.Comment(ctx, ref, body)
+	} else {
+		p, err = w.Reply(ctx, ref, commentID, body)
+		where = fmt.Sprintf("na thread do #%d em %s", commentID, ref)
+	}
+	if err != nil {
+		return "", err
+	}
+	a.invalidate(ref)
+	return fmt.Sprintf("publicado #%d %s: %s", p.ID, where, p.URL), nil
+}
+
+func (a *App) Resolve(ctx context.Context, pr string, commentID int64, resolved bool) (string, error) {
+	ref, err := forge.ParsePR(pr)
+	if err != nil {
+		return "", err
+	}
+	if commentID <= 0 {
+		return "", fmt.Errorf("informe o #id de um comentário da thread (aparece em pr_comments e pr_status)")
+	}
+	w, err := a.writer(ref)
+	if err != nil {
+		return "", err
+	}
+	if err := w.SetResolved(ctx, ref, commentID, resolved); err != nil {
+		return "", err
+	}
+	a.invalidate(ref)
+	if resolved {
+		return fmt.Sprintf("thread do #%d resolvida em %s", commentID, ref), nil
+	}
+	return fmt.Sprintf("thread do #%d reaberta em %s", commentID, ref), nil
+}
+
+func (a *App) CheckLogs(ctx context.Context, pr, filter string, lines int) (string, error) {
+	ref, err := forge.ParsePR(pr)
+	if err != nil {
+		return "", err
+	}
+	if lines <= 0 || lines > 200 {
+		lines = 40
+	}
+	return a.cached(fmt.Sprintf("logs|%s|%s|%d", ref, filter, lines), func() (string, error) {
+		p, err := a.provider(ref.Repo.Host)
+		if err != nil {
+			return "", err
+		}
+		lr, ok := p.(forge.LogReader)
+		if !ok {
+			return "", fmt.Errorf("%s não expõe logs", ref.Repo.Host)
+		}
+		fl, err := lr.FailedLogs(ctx, ref, filter, lines)
+		if err != nil {
+			return "", err
+		}
+		return render.Logs(ref, fl, filter), nil
 	})
 }

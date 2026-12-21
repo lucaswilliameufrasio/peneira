@@ -25,11 +25,13 @@ type res struct{}
 
 func (res) For(string) (forge.Provider, error) { return stub{}, nil }
 
-func connect(t *testing.T) *mcp.ClientSession {
+func connect(t *testing.T) *mcp.ClientSession { return connectWith(t, Options{}) }
+
+func connectWith(t *testing.T, opt Options) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
-	if _, err := New(app.New(res{}), "test").Connect(ctx, st, nil); err != nil {
+	if _, err := New(app.New(res{}), "test", opt).Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(ctx, ct, nil)
@@ -56,7 +58,7 @@ func TestToolsAreFewAndReadOnly(t *testing.T) {
 			t.Errorf("%s não deveria ter outputSchema (duplicaria tokens)", tl.Name)
 		}
 	}
-	if strings.Join(names, ",") != "pr_comments,pr_list,pr_status" {
+	if strings.Join(names, ",") != "pr_check_logs,pr_comments,pr_list,pr_status" {
 		t.Errorf("tools: %v", names)
 	}
 }
@@ -76,5 +78,28 @@ func TestCallReturnsOnlyText(t *testing.T) {
 	bad, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "pr_status", Arguments: map[string]any{"pr": "sem-numero"}})
 	if err != nil || !bad.IsError {
 		t.Errorf("entrada inválida deveria voltar como erro da tool: %+v %v", bad, err)
+	}
+}
+
+func TestWriteToolsOnlyWhenEnabled(t *testing.T) {
+	tools, err := connectWith(t, Options{Write: true}).ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]*mcp.Tool{}
+	for _, tl := range tools.Tools {
+		found[tl.Name] = tl
+	}
+	for _, name := range []string{"pr_reply", "pr_resolve"} {
+		tl := found[name]
+		if tl == nil {
+			t.Fatalf("%s ausente com Write", name)
+		}
+		if tl.Annotations.ReadOnlyHint || tl.Annotations.DestructiveHint == nil || *tl.Annotations.DestructiveHint {
+			t.Errorf("%s: anotações %+v", name, tl.Annotations)
+		}
+	}
+	if len(found) != 6 {
+		t.Errorf("esperava 6 tools com escrita, vieram %d", len(found))
 	}
 }
