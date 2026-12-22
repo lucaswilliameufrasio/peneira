@@ -36,7 +36,8 @@ type PullRequest struct {
 	Head      string
 	HeadSHA   string
 	UpdatedAt time.Time
-	// Mergeable: mergeable, conflicting ou unknown.
+	// Mergeable: mergeable, conflicting, unknown (ainda calculando) ou not_mergeable (o Gitea não
+	// distingue conflito de verificação em andamento).
 	Mergeable string
 	// MergeState vem só do GitHub (CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE...). Vazio no Gitea.
 	MergeState string
@@ -82,6 +83,8 @@ type Status struct {
 	PR          PullRequest
 	OpenThreads []Thread
 	Truncated   bool
+	// Uncertain lista o que não deu para verificar. Com algo aqui o veredito nunca é "PRONTO".
+	Uncertain []string
 }
 
 type Provider interface {

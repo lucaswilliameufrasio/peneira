@@ -107,8 +107,11 @@ func Blockers(st forge.Status) []string {
 	if pr.Draft {
 		out = append(out, "rascunho")
 	}
-	if pr.Mergeable == "conflicting" {
+	switch pr.Mergeable {
+	case "conflicting":
 		out = append(out, "conflito com "+pr.Base)
+	case "not_mergeable":
+		out = append(out, "não mesclável: conflito com "+pr.Base+" ou verificação ainda em andamento")
 	}
 	cs := summarize(pr.Checks)
 	if n := len(cs.failing); n > 0 {
@@ -134,12 +137,32 @@ func Blockers(st forge.Status) []string {
 	return out
 }
 
+// Computing diz se a plataforma ainda calcula a mergeabilidade e nada mais decide o veredito. Essa
+// resposta muda em segundos, então não deve ir para o cache.
+func Computing(st forge.Status) bool {
+	pr := st.PR
+	return len(Blockers(st)) == 0 && (pr.Mergeable != "mergeable" || pr.MergeState == "UNKNOWN")
+}
+
+func uncertainties(st forge.Status) []string {
+	var out []string
+	if Computing(st) {
+		out = append(out, "a plataforma ainda calcula se dá para mesclar; consulte de novo em alguns segundos")
+	}
+	out = append(out, st.Uncertain...)
+	if st.Truncated {
+		out = append(out, "há mais reviews ou threads do que os lidos")
+	}
+	return out
+}
+
 func Status(st forge.Status) string {
 	pr := st.PR
 	var b strings.Builder
 	b.WriteString(header(pr) + "\n")
 
 	blockers := Blockers(st)
+	unsure := uncertainties(st)
 	open := len(st.OpenThreads)
 	switch {
 	case len(blockers) > 0:
@@ -148,6 +171,15 @@ func Status(st forge.Status) string {
 			v += fmt.Sprintf("; %d thread(s) aberta(s)", open)
 		}
 		b.WriteString("veredito: NÃO PRONTO — " + v + "\n")
+		if len(unsure) > 0 {
+			b.WriteString("não verificado: " + strings.Join(unsure, "; ") + "\n")
+		}
+	case len(unsure) > 0:
+		v := strings.Join(unsure, "; ")
+		if open > 0 {
+			v += fmt.Sprintf("; %d thread(s) aberta(s)", open)
+		}
+		b.WriteString("veredito: INDEFINIDO — " + v + "\n")
 	case open > 0:
 		fmt.Fprintf(&b, "veredito: a plataforma deixa mesclar, mas há %d thread(s) aberta(s)\n", open)
 	default:
@@ -203,9 +235,6 @@ func Status(st forge.Status) string {
 			}
 			fmt.Fprintf(&b, "  - %s #%d %s: %s%s\n", location(t), first.ID, first.Author, Snippet(first.Body, 110), extra)
 		}
-	}
-	if st.Truncated {
-		b.WriteString("aviso: havia mais threads do que o limite carregado\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -317,8 +346,11 @@ func List(repo forge.Repo, prs []forge.PullRequest) string {
 		if pr.Draft {
 			parts = append(parts, "rascunho")
 		}
-		if pr.Mergeable == "conflicting" {
+		switch pr.Mergeable {
+		case "conflicting":
 			parts = append(parts, "conflito")
+		case "not_mergeable":
+			parts = append(parts, "não mesclável")
 		}
 		if pr.ReviewDecision != "" {
 			parts = append(parts, "review="+pr.ReviewDecision)
@@ -348,6 +380,9 @@ func Logs(ref forge.PRRef, fl forge.FailedLogs, filter string) string {
 		if filter != "" {
 			fmt.Fprintf(&b, " com %q no nome", filter)
 		}
+		if fl.Truncated {
+			b.WriteString(" entre os lidos (há mais checks do que o limite)")
+		}
 		return b.String()
 	}
 	fmt.Fprintf(&b, "%s head %s — %d check(s) falhando\n", ref, short(fl.PR.HeadSHA), total)
@@ -373,6 +408,9 @@ func Logs(ref forge.PRRef, fl forge.FailedLogs, filter string) string {
 	}
 	if fl.Skipped > 0 {
 		fmt.Fprintf(&b, "mais %d check(s) falhando sem log buscado; filtre pelo nome para ver outro\n", fl.Skipped)
+	}
+	if fl.Truncated {
+		b.WriteString("aviso: há mais checks do que o limite lido\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

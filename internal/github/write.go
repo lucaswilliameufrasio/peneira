@@ -112,11 +112,25 @@ func (c *Client) SetResolved(ctx context.Context, ref forge.PRRef, commentID int
 // maxLogs limita quantos logs uma chamada busca: cada log é uma requisição e muitos tokens.
 const maxLogs = 3
 
+const logContexts = `pageInfo{hasNextPage endCursor} nodes{
+   ... on CheckRun{name status conclusion databaseId detailsUrl checkSuite{app{slug}}}
+   ... on StatusContext{context state targetUrl}}`
+
+type logNode struct {
+	contextNode
+	DatabaseID int64  `json:"databaseId"`
+	DetailsURL string `json:"detailsUrl"`
+	TargetURL  string `json:"targetUrl"`
+	CheckSuite *struct {
+		App *struct {
+			Slug string `json:"slug"`
+		} `json:"app"`
+	} `json:"checkSuite"`
+}
+
 const logsQuery = `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
  number title state isDraft mergeable baseRefName headRefName headRefOid author{login}
- commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{
-   ... on CheckRun{name status conclusion databaseId detailsUrl checkSuite{app{slug}}}
-   ... on StatusContext{context state targetUrl}}}}}}}}}}`
+ commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){` + logContexts + `}}}}}}}}`
 
 func (c *Client) FailedLogs(ctx context.Context, ref forge.PRRef, filter string, lines int) (forge.FailedLogs, error) {
 	var data struct {
@@ -127,19 +141,7 @@ func (c *Client) FailedLogs(ctx context.Context, ref forge.PRRef, filter string,
 					Nodes []struct {
 						Commit struct {
 							StatusCheckRollup *struct {
-								Contexts struct {
-									Nodes []struct {
-										contextNode
-										DatabaseID int64  `json:"databaseId"`
-										DetailsURL string `json:"detailsUrl"`
-										TargetURL  string `json:"targetUrl"`
-										CheckSuite *struct {
-											App *struct {
-												Slug string `json:"slug"`
-											} `json:"app"`
-										} `json:"checkSuite"`
-									} `json:"nodes"`
-								} `json:"contexts"`
+								Contexts contextsConn[logNode] `json:"contexts"`
 							} `json:"statusCheckRollup"`
 						} `json:"commit"`
 					} `json:"nodes"`
@@ -158,7 +160,12 @@ func (c *Client) FailedLogs(ctx context.Context, ref forge.PRRef, filter string,
 	if len(p.Commits.Nodes) == 0 || p.Commits.Nodes[0].Commit.StatusCheckRollup == nil {
 		return out, nil
 	}
-	for _, n := range p.Commits.Nodes[0].Commit.StatusCheckRollup.Contexts.Nodes {
+	nodes, more, err := allContexts(ctx, c, ref, p.HeadRefOid, logContexts, p.Commits.Nodes[0].Commit.StatusCheckRollup.Contexts)
+	if err != nil {
+		return forge.FailedLogs{}, err
+	}
+	out.Truncated = more
+	for _, n := range nodes {
 		ch := n.toForge()
 		if ch.State != forge.CheckFailure || !strings.Contains(strings.ToLower(ch.Name), strings.ToLower(filter)) {
 			continue

@@ -208,12 +208,14 @@ type threadsConn struct {
 
 const threadFields = `isResolved isOutdated path line originalLine`
 
+const statusContexts = `pageInfo{hasNextPage endCursor} nodes{
+   ... on CheckRun{name status conclusion isRequired(pullRequestNumber:$n)}
+   ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}`
+
 const statusQuery = `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
  number title state isDraft mergeable mergeStateStatus reviewDecision baseRefName headRefName headRefOid updatedAt author{login}
  reviewRequests(first:20){nodes{requestedReviewer{... on User{login} ... on Team{slug} ... on Bot{login}}}}
- commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{
-   ... on CheckRun{name status conclusion isRequired(pullRequestNumber:$n)}
-   ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}
+ commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){` + statusContexts + `}}}}}
  reviewThreads(first:100){totalCount nodes{` + threadFields + ` comments(first:20){totalCount nodes{databaseId author{login} body createdAt}}}}}}}`
 
 type prCore struct {
@@ -301,9 +303,7 @@ func (c *Client) Status(ctx context.Context, ref forge.PRRef) (forge.Status, err
 					Nodes []struct {
 						Commit struct {
 							StatusCheckRollup *struct {
-								Contexts struct {
-									Nodes []contextNode `json:"nodes"`
-								} `json:"contexts"`
+								Contexts contextsConn[contextNode] `json:"contexts"`
 							} `json:"statusCheckRollup"`
 						} `json:"commit"`
 					} `json:"nodes"`
@@ -332,7 +332,14 @@ func (c *Client) Status(ctx context.Context, ref forge.PRRef) (forge.Status, err
 		st.PR.RequestedReviewers = append(st.PR.RequestedReviewers, name)
 	}
 	if len(p.Commits.Nodes) > 0 && p.Commits.Nodes[0].Commit.StatusCheckRollup != nil {
-		for _, n := range p.Commits.Nodes[0].Commit.StatusCheckRollup.Contexts.Nodes {
+		nodes, more, err := allContexts(ctx, c, ref, p.HeadRefOid, statusContexts, p.Commits.Nodes[0].Commit.StatusCheckRollup.Contexts)
+		if err != nil {
+			return forge.Status{}, err
+		}
+		if more {
+			st.Uncertain = append(st.Uncertain, "há mais checks do que os lidos")
+		}
+		for _, n := range nodes {
 			st.PR.Checks = append(st.PR.Checks, n.toForge())
 		}
 	}

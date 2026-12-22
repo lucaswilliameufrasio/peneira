@@ -109,19 +109,13 @@ func (c *Client) FailedLogs(ctx context.Context, ref forge.PRRef, filter string,
 	if err != nil {
 		return forge.FailedLogs{}, err
 	}
-	var combined struct {
-		Statuses []struct {
-			Context   string `json:"context"`
-			Status    string `json:"status"`
-			TargetURL string `json:"target_url"`
-		} `json:"statuses"`
-	}
-	if err := c.get(ctx, fmt.Sprintf("%s/commits/%s/status", repoPath(ref.Repo), url.PathEscape(p.Head.SHA)), &combined); err != nil {
+	statuses, truncated, err := c.statuses(ctx, ref.Repo, p.Head.SHA)
+	if err != nil {
 		return forge.FailedLogs{}, err
 	}
-	out := forge.FailedLogs{PR: p.toForge(ref.Repo)}
+	out := forge.FailedLogs{PR: p.toForge(ref.Repo), Truncated: truncated}
 	finder := &jobFinder{c: c, repo: ref.Repo, sha: p.Head.SHA}
-	for _, s := range combined.Statuses {
+	for _, s := range statuses {
 		state, detail := checkState(s.Status)
 		if state != forge.CheckFailure || !strings.Contains(strings.ToLower(s.Context), strings.ToLower(filter)) {
 			continue

@@ -39,6 +39,14 @@ func New(r Resolver) *App {
 }
 
 func (a *App) cached(key string, fetch func() (string, error)) (string, error) {
+	return a.cachedIf(key, func() (string, bool, error) {
+		text, err := fetch()
+		return text, true, err
+	})
+}
+
+// cachedIf deixa o fetch decidir se a resposta pode ser guardada.
+func (a *App) cachedIf(key string, fetch func() (text string, keep bool, err error)) (string, error) {
 	now := a.Now()
 	a.mu.Lock()
 	e, ok := a.cache[key]
@@ -47,9 +55,12 @@ func (a *App) cached(key string, fetch func() (string, error)) (string, error) {
 		age := now.Sub(e.at).Round(time.Second)
 		return fmt.Sprintf("%s\n(cache de %s; a mesma consulta só é refeita depois de %s)", e.text, age, a.CacheTTL), nil
 	}
-	text, err := fetch()
+	text, keep, err := fetch()
 	if err != nil {
 		return "", err
+	}
+	if !keep {
+		return text, nil
 	}
 	a.mu.Lock()
 	a.cache[key] = entry{at: now, text: text}
@@ -64,16 +75,16 @@ func (a *App) Status(ctx context.Context, pr string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return a.cached("status|"+ref.String(), func() (string, error) {
+	return a.cachedIf("status|"+ref.String(), func() (string, bool, error) {
 		p, err := a.provider(ref.Repo.Host)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		st, err := p.Status(ctx, ref)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		return render.Status(st), nil
+		return render.Status(st), !render.Computing(st), nil
 	})
 }
 

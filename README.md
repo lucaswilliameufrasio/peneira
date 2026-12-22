@@ -100,8 +100,13 @@ make build        # bin/peneira
 ### Limites conhecidos
 
 - **Gitea**: sem GraphQL, uma consulta faz várias chamadas REST internas (em paralelo, até 8). Os checks
-  obrigatórios e o número de aprovações vêm da proteção de branch, que exige permissão de admin; sem
-  ela, a peneira segue sem essas regras. As threads são agrupadas por arquivo e linha.
+  obrigatórios (inclusive com curinga) e o número de aprovações vêm das regras efetivas do branch, sem
+  exigir admin. O Gitea não diz se um PR não mesclável tem conflito ou ainda está sendo verificado, e a
+  saída avisa isso. Regras que a API do branch não expõe (aprovação obsoleta, arquivos protegidos) não
+  entram no veredito. As threads são agrupadas por arquivo e linha.
+- **Veredito**: `PRONTO` só sai quando tudo foi verificado. Se a plataforma ainda calcula a
+  mergeabilidade, se as regras não puderam ser lidas ou se havia mais itens do que os lidos, sai
+  `INDEFINIDO` com o motivo; enquanto ela calcula, a resposta não vai para o cache.
 - **GitHub**: carrega até 100 threads, 50 comentários por thread e os últimos 100 comentários e reviews.
   Passou disso, a saída avisa.
 - **Logs**: GitHub Actions e Gitea Actions (testado no Gitea 28.5, que tem a API de jobs). Checks de

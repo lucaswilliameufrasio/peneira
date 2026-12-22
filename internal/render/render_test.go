@@ -31,6 +31,12 @@ func TestStatusVerdict(t *testing.T) {
 		}, "1 check(s) falhando"},
 		{"rascunho e mudanças", func(s *forge.Status) { s.PR.Draft = true; s.PR.ReviewDecision = "changes_requested" }, "rascunho; mudanças pedidas"},
 		{"bloqueio sem motivo exposto", func(s *forge.Status) { s.PR.MergeState = "BLOCKED" }, "regra de proteção"},
+		{"mergeabilidade em cálculo", func(s *forge.Status) { s.PR.Mergeable = "unknown" }, "INDEFINIDO — a plataforma ainda calcula"},
+		{"estado do GitHub em cálculo", func(s *forge.Status) { s.PR.MergeState = "UNKNOWN" }, "INDEFINIDO — a plataforma ainda calcula"},
+		{"regras não lidas", func(s *forge.Status) { s.Uncertain = []string{"sem regras"} }, "INDEFINIDO — sem regras"},
+		{"threads além do limite", func(s *forge.Status) { s.Truncated = true }, "INDEFINIDO — há mais reviews ou threads"},
+		{"bloqueio vence a dúvida", func(s *forge.Status) { s.PR.Draft = true; s.Uncertain = []string{"sem regras"} }, "NÃO PRONTO — rascunho\nnão verificado: sem regras"},
+		{"gitea não mesclável", func(s *forge.Status) { s.PR.Mergeable = "not_mergeable" }, "NÃO PRONTO — não mesclável"},
 		{"fechado", func(s *forge.Status) { s.PR.State = "merged" }, "PR merged"},
 	}
 	for _, c := range cases {

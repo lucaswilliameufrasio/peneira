@@ -159,9 +159,13 @@ func (p pull) toForge(repo forge.Repo) forge.PullRequest {
 	if p.Merged {
 		state = "merged"
 	}
-	m := "conflicting"
-	if p.Mergeable {
+	m := "not_mergeable"
+	switch {
+	case p.Mergeable:
 		m = "mergeable"
+	case p.Draft:
+		// O Gitea devolve false para todo rascunho, com ou sem conflito.
+		m = "unknown"
 	}
 	pr := forge.PullRequest{
 		Repo: repo, Number: p.Number, Title: p.Title, Author: p.User.name(), State: state,
@@ -180,6 +184,8 @@ type review struct {
 	Body      string `json:"body"`
 	Dismissed bool   `json:"dismissed"`
 	Stale     bool   `json:"stale"`
+	// Official: só a review de quem pode aprovar conta para o número exigido.
+	Official bool `json:"official"`
 }
 
 type reviewComment struct {
@@ -288,19 +294,19 @@ func (c *Client) threads(ctx context.Context, ref forge.PRRef, reviews []review)
 
 // decision reproduz o reviewDecision do GitHub: última review válida de cada pessoa.
 func decision(reviews []review, required int) string {
-	latest := map[string]string{}
+	latest := map[string]review{}
 	for _, r := range reviews {
 		if r.Dismissed || r.State == "PENDING" || r.State == "COMMENT" {
 			continue
 		}
-		latest[r.User.name()] = r.State
+		latest[r.User.name()] = r
 	}
 	approvals := 0
-	for _, s := range latest {
-		if s == "REQUEST_CHANGES" {
+	for _, r := range latest {
+		if r.State == "REQUEST_CHANGES" {
 			return "changes_requested"
 		}
-		if s == "APPROVED" {
+		if r.State == "APPROVED" && (required == 0 || r.Official) {
 			approvals++
 		}
 	}
@@ -331,22 +337,17 @@ func (c *Client) Status(ctx context.Context, ref forge.PRRef) (forge.Status, err
 		return forge.Status{}, err
 	}
 	var (
-		combined struct {
-			Statuses []struct {
-				Context string `json:"context"`
-				Status  string `json:"status"`
-			} `json:"statuses"`
-		}
+		statuses         []commitStatus
 		prot             protection
 		reviews          []review
-		truncated        bool
+		truncated, moreS bool
 		errS, errR, errP error
 		wg               sync.WaitGroup
 	)
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		errS = c.get(ctx, fmt.Sprintf("%s/commits/%s/status", repoPath(ref.Repo), url.PathEscape(p.Head.SHA)), &combined)
+		statuses, moreS, errS = c.statuses(ctx, ref.Repo, p.Head.SHA)
 	}()
 	go func() {
 		defer wg.Done()
@@ -354,37 +355,28 @@ func (c *Client) Status(ctx context.Context, ref forge.PRRef) (forge.Status, err
 	}()
 	go func() {
 		defer wg.Done()
-		// Proteção de branch exige permissão de admin; sem ela, segue sem regras obrigatórias.
-		errP = c.get(ctx, fmt.Sprintf("%s/branch_protections/%s", repoPath(ref.Repo), url.PathEscape(p.Base.Ref)), &prot)
+		// O branch traz as regras efetivas (inclusive de regra com curinga) sem exigir admin;
+		// /branch_protections exige admin e só acha a regra pelo nome exato.
+		errP = c.get(ctx, fmt.Sprintf("%s/branches/%s", repoPath(ref.Repo), url.PathEscape(p.Base.Ref)), &prot)
 	}()
 	wg.Wait()
-	if errS != nil {
-		return forge.Status{}, errS
+	if err := errors.Join(errS, errR); err != nil {
+		return forge.Status{}, err
 	}
-	if errR != nil {
-		return forge.Status{}, errR
-	}
-	_ = errP
 
 	st := forge.Status{PR: p.toForge(ref.Repo), Truncated: truncated}
+	if errP != nil {
+		st.Uncertain = append(st.Uncertain, "não consegui ler as regras de "+p.Base.Ref+": "+errP.Error())
+	}
+	if moreS {
+		st.Uncertain = append(st.Uncertain, "há mais checks do que os lidos")
+	}
 	st.PR.ChecksKnown = true
-	required := map[string]bool{}
+	var patterns []string
 	if prot.EnableStatusCheck {
-		for _, ctxName := range prot.StatusCheckContexts {
-			required[ctxName] = true
-		}
+		patterns = prot.StatusCheckContexts
 	}
-	seen := map[string]bool{}
-	for _, s := range combined.Statuses {
-		state, detail := checkState(s.Status)
-		st.PR.Checks = append(st.PR.Checks, forge.Check{Name: s.Context, State: state, Detail: detail, Required: required[s.Context]})
-		seen[s.Context] = true
-	}
-	for name := range required {
-		if !seen[name] {
-			st.PR.Checks = append(st.PR.Checks, forge.Check{Name: name, State: forge.CheckPending, Required: true, Detail: "ainda não reportado"})
-		}
-	}
+	st.PR.Checks = checks(statuses, patterns)
 	st.PR.ReviewDecision = decision(reviews, prot.RequiredApprovals)
 
 	threads, err := c.threads(ctx, ref, reviews)

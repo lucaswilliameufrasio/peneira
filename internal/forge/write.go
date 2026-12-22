@@ -36,6 +36,8 @@ type FailedLogs struct {
 	Logs []CheckLog
 	// Skipped conta checks falhando que passaram do limite e não foram buscados.
 	Skipped int
+	// Truncated avisa que havia mais checks do que os lidos.
+	Truncated bool
 }
 
 // LogReader busca o log dos checks que falharam no commit de cabeça do PR. filter, se não vazio,

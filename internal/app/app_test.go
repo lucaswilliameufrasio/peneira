@@ -10,11 +10,18 @@ import (
 	"github.com/lucaswilliameufrasio/peneira/internal/forge"
 )
 
-type countingProvider struct{ status int }
+type countingProvider struct {
+	status    int
+	mergeable string
+}
 
 func (p *countingProvider) Status(_ context.Context, ref forge.PRRef) (forge.Status, error) {
 	p.status++
-	return forge.Status{PR: forge.PullRequest{Repo: ref.Repo, Number: ref.Number, State: "open", Mergeable: "mergeable"}}, nil
+	m := p.mergeable
+	if m == "" {
+		m = "mergeable"
+	}
+	return forge.Status{PR: forge.PullRequest{Repo: ref.Repo, Number: ref.Number, State: "open", Mergeable: m}}, nil
 }
 func (p *countingProvider) Discussion(context.Context, forge.PRRef) (forge.Discussion, error) {
 	return forge.Discussion{}, nil
@@ -134,5 +141,18 @@ func TestWriteUnsupported(t *testing.T) {
 	a := New(oneHost{&countingProvider{}})
 	if _, err := a.Reply(context.Background(), "o/r#1", 0, "x"); err == nil || !strings.Contains(err.Error(), "não aceita escrita") {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestComputingIsNotCached(t *testing.T) {
+	p := &countingProvider{mergeable: "unknown"}
+	a := New(oneHost{p})
+	out, _ := a.Status(context.Background(), "o/r#1")
+	if !strings.Contains(out, "INDEFINIDO") {
+		t.Fatal(out)
+	}
+	p.mergeable = "mergeable"
+	if out, _ = a.Status(context.Background(), "o/r#1"); !strings.Contains(out, "PRONTO para merge") || p.status != 2 {
+		t.Errorf("resposta indefinida não pode ficar em cache: %s", out)
 	}
 }

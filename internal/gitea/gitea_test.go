@@ -17,7 +17,7 @@ var routes = map[string]string{
 	  "user":{"login":"ana"},"base":{"ref":"main"},"head":{"ref":"feat","sha":"abc123def456"},"requested_reviewers":[{"login":"bia"}]}`,
 	"/api/v1/repos/o/r/commits/abc123def456/status": `{"state":"failure","statuses":[
 	  {"context":"build","status":"success"},{"context":"test","status":"failure"},{"context":"lint","status":"warning"}]}`,
-	"/api/v1/repos/o/r/branch_protections/main": `{"enable_status_check":true,"status_check_contexts":["build","deploy-preview"],"required_approvals":2}`,
+	"/api/v1/repos/o/r/branches/main": `{"enable_status_check":true,"status_check_contexts":["build","deploy-preview"],"required_approvals":2}`,
 	"/api/v1/repos/o/r/pulls/1/reviews": `[
 	  {"id":10,"user":{"login":"bia"},"state":"APPROVED","body":""},
 	  {"id":11,"user":{"login":"caio"},"state":"COMMENT","body":"olhei"},
@@ -109,13 +109,15 @@ func TestDiscussion(t *testing.T) {
 }
 
 func TestDecision(t *testing.T) {
-	r := func(u, s string) review { return review{User: &user{Login: u}, State: s} }
+	r := func(u, s string) review { return review{User: &user{Login: u}, State: s, Official: true} }
 	cases := []struct {
 		reviews  []review
 		required int
 		want     string
 	}{
 		{nil, 0, ""},
+		{[]review{{User: &user{Login: "a"}, State: "APPROVED"}}, 1, "review_required"},
+		{[]review{{User: &user{Login: "a"}, State: "APPROVED"}}, 0, "approved"},
 		{[]review{r("a", "APPROVED")}, 0, "approved"},
 		{[]review{r("a", "APPROVED"), r("b", "REQUEST_CHANGES")}, 0, "changes_requested"},
 		{[]review{r("b", "REQUEST_CHANGES"), r("b", "APPROVED")}, 1, "approved"},
@@ -135,7 +137,7 @@ func TestErrorsAndList(t *testing.T) {
 		t.Errorf("404: %v", err)
 	}
 	prs, err := c.ListOpen(context.Background(), ref.Repo, 0)
-	if err != nil || len(prs) != 1 || !prs[0].Draft || prs[0].Mergeable != "conflicting" || prs[0].ChecksKnown {
+	if err != nil || len(prs) != 1 || !prs[0].Draft || prs[0].Mergeable != "unknown" || prs[0].ChecksKnown {
 		t.Errorf("lista: %+v %v", prs, err)
 	}
 	c.Token = "errado"
