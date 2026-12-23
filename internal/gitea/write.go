@@ -63,6 +63,8 @@ type jobFinder struct {
 	sha    string
 	byPath map[string]int64
 	loaded bool
+	// err guarda a falha da carga, para todo job relatar a causa real.
+	err error
 }
 
 func urlPath(raw string) string {
@@ -76,32 +78,40 @@ func urlPath(raw string) string {
 func (f *jobFinder) find(ctx context.Context, target string) (int64, error) {
 	if !f.loaded {
 		f.loaded = true
-		f.byPath = map[string]int64{}
-		var runs struct {
-			WorkflowRuns []struct {
-				ID int64 `json:"id"`
-			} `json:"workflow_runs"`
-		}
-		if err := f.c.get(ctx, fmt.Sprintf("%s/actions/runs?head_sha=%s&limit=20", repoPath(f.repo), url.QueryEscape(f.sha)), &runs); err != nil {
-			return 0, err
-		}
-		for _, r := range runs.WorkflowRuns {
-			var jobs struct {
-				Jobs []job `json:"jobs"`
-			}
-			if err := f.c.get(ctx, fmt.Sprintf("%s/actions/runs/%d/jobs?limit=50", repoPath(f.repo), r.ID), &jobs); err != nil {
-				return 0, err
-			}
-			for _, j := range jobs.Jobs {
-				f.byPath[urlPath(j.HTMLURL)] = j.ID
-			}
-		}
+		f.err = f.load(ctx)
+	}
+	if f.err != nil {
+		return 0, f.err
 	}
 	id, ok := f.byPath[urlPath(target)]
 	if !ok {
 		return 0, fmt.Errorf("job não encontrado para %s", target)
 	}
 	return id, nil
+}
+
+func (f *jobFinder) load(ctx context.Context) error {
+	f.byPath = map[string]int64{}
+	var runs struct {
+		WorkflowRuns []struct {
+			ID int64 `json:"id"`
+		} `json:"workflow_runs"`
+	}
+	if err := f.c.get(ctx, fmt.Sprintf("%s/actions/runs?head_sha=%s&limit=20", repoPath(f.repo), url.QueryEscape(f.sha)), &runs); err != nil {
+		return err
+	}
+	for _, r := range runs.WorkflowRuns {
+		var jobs struct {
+			Jobs []job `json:"jobs"`
+		}
+		if err := f.c.get(ctx, fmt.Sprintf("%s/actions/runs/%d/jobs?limit=50", repoPath(f.repo), r.ID), &jobs); err != nil {
+			return err
+		}
+		for _, j := range jobs.Jobs {
+			f.byPath[urlPath(j.HTMLURL)] = j.ID
+		}
+	}
+	return nil
 }
 
 func (c *Client) FailedLogs(ctx context.Context, ref forge.PRRef, filter string, lines int) (forge.FailedLogs, error) {

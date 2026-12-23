@@ -127,7 +127,8 @@ make build        # bin/peneira
 
 **Gitea**
 
-- Testado só em instância local (28.5), ainda não em uma de produção. Versões sem os endpoints de
+- Testado em instância local (28.5: leitura, escrita e logs) e no gitea.com (29.0-dev: só leitura, sem
+  token). Versões sem os endpoints de
   resposta, de resolução de thread ou de jobs do Actions não terão essas funções.
 - Uma instância de Gitea por vez.
 - A API não diz se um PR não mesclável tem conflito ou ainda está sendo verificado; a saída avisa. Todo
@@ -148,5 +149,6 @@ make build        # bin/peneira
 
 **Logs**
 
+- No gitea.com, ler log exige token mesmo em repositório público; o resto da leitura pública não exige.
 - Só GitHub Actions e Gitea Actions. Checks de outros CIs aparecem com o link e uma nota.
 - Até 3 logs por chamada, lidos do último 1 MiB de cada um.

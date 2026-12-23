@@ -66,6 +66,9 @@ func (c *Client) open(ctx context.Context, method, path string, payload any) (*h
 	case http.StatusNotFound:
 		return nil, errNotFound
 	case http.StatusUnauthorized:
+		if c.Token == "" {
+			return nil, fmt.Errorf("o gitea exige token para isso (401); configure PENEIRA_GITEA_TOKEN_FILE")
+		}
 		return nil, fmt.Errorf("gitea recusou o token (401); confira PENEIRA_GITEA_TOKEN_FILE")
 	case http.StatusForbidden:
 		return nil, fmt.Errorf("gitea negou acesso (403) a %s %s", method, path)

@@ -111,3 +111,28 @@ func TestFailedLogsMatchesJobByURLPath(t *testing.T) {
 		t.Errorf("status externo: %+v", fl.Logs[1])
 	}
 }
+
+func TestFailedLogsAnonymousExplainsEveryJob(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/o/r/pulls/1":
+			_, _ = io.WriteString(w, `{"number":1,"state":"open","head":{"sha":"abc"},"base":{"ref":"main"}}`)
+		case "/api/v1/repos/o/r/commits/abc/status":
+			_, _ = io.WriteString(w, `{"statuses":[
+			 {"context":"a","status":"failure","target_url":"/o/r/actions/runs/9/jobs/1"},
+			 {"context":"b","status":"failure","target_url":"/o/r/actions/runs/9/jobs/2"}]}`)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	fl, err := (&Client{BaseURL: srv.URL}).FailedLogs(context.Background(), ref, "", 5)
+	if err != nil || len(fl.Logs) != 2 {
+		t.Fatalf("%+v %v", fl, err)
+	}
+	for _, lg := range fl.Logs {
+		if !strings.Contains(lg.Note, "exige token") {
+			t.Errorf("%s: %q", lg.Name, lg.Note)
+		}
+	}
+}
