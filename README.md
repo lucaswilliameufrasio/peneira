@@ -75,6 +75,25 @@ Escolhas que economizam tokens:
 `peneira hosts` lista o que ficou configurado. Nenhum token aparece em log ou saída. No GitHub, o log de
 job redireciona para um armazenamento externo, e o token não é repassado nesse salto.
 
+### Token do Gitea
+
+Crie em *Configurações → Aplicações*, com as permissões mínimas (conferidas no Gitea 28.5):
+
+| uso | permissões |
+|---|---|
+| só leitura | `read:repository` e `read:issue` |
+| com `reply` e `resolve` | `write:repository` e `write:issue` |
+
+Sem a permissão de issue, `status`, `list` e `logs` funcionam, mas `comments` responde 403. Para gravar o
+token sem mostrá-lo na tela nem deixá-lo no histórico:
+
+```sh
+bash -c 'umask 077; mkdir -p ~/.config/peneira; read -rsp "Token: " t; printf %s "$t" > ~/.config/peneira/gitea-token'
+```
+
+Use o caminho absoluto em `PENEIRA_GITEA_TOKEN_FILE`: a peneira não expande `~`. Ela também não lê o
+login da CLI oficial do Gitea (`tea`).
+
 ### OpenCode
 
 ```json
@@ -83,7 +102,7 @@ job redireciona para um armazenamento externo, e o token não é repassado nesse
     "peneira": {
       "type": "local",
       "command": ["peneira", "mcp"],
-      "environment": { "PENEIRA_GITEA_URL": "https://gitea.example.com", "PENEIRA_GITEA_TOKEN_FILE": "~/.config/peneira/gitea-token" }
+      "environment": { "PENEIRA_GITEA_URL": "https://gitea.example.com", "PENEIRA_GITEA_TOKEN_FILE": "/home/voce/.config/peneira/gitea-token" }
     }
   }
 }
@@ -97,19 +116,37 @@ make check        # fmt-check, vet, lint e testes com -race
 make build        # bin/peneira
 ```
 
-### Limites conhecidos
+## Limites conhecidos
 
-- **Gitea**: sem GraphQL, uma consulta faz várias chamadas REST internas (em paralelo, até 8). Os checks
-  obrigatórios (inclusive com curinga) e o número de aprovações vêm das regras efetivas do branch, sem
-  exigir admin. O Gitea não diz se um PR não mesclável tem conflito ou ainda está sendo verificado, e a
-  saída avisa isso. Regras que a API do branch não expõe (aprovação obsoleta, arquivos protegidos) não
-  entram no veredito. As threads são agrupadas por arquivo e linha.
-- **Veredito**: `PRONTO` só sai quando tudo foi verificado. Se a plataforma ainda calcula a
+**Veredito**
+
+- `PRONTO` só sai quando tudo o que a peneira consulta foi lido. Se a plataforma ainda calcula a
   mergeabilidade, se as regras não puderam ser lidas ou se havia mais itens do que os lidos, sai
-  `INDEFINIDO` com o motivo; enquanto ela calcula, a resposta não vai para o cache.
-- **GitHub**: carrega até 100 threads, 50 comentários por thread e os últimos 100 comentários e reviews.
-  Passou disso, a saída avisa.
-- **Logs**: GitHub Actions e Gitea Actions (testado no Gitea 28.5, que tem a API de jobs). Checks de
-  outros CIs aparecem com o link e a nota de que o log não está disponível pela API.
-- **Gitea** guarda o "resolvido" por comentário; a peneira considera a thread resolvida quando
-  qualquer comentário dela está resolvido, que é como a interface do Gitea mostra.
+  `INDEFINIDO` com o motivo. Enquanto ela calcula, a resposta não vai para o cache.
+- As demais respostas ficam 30s em cache: uma mudança feita fora da peneira pode demorar isso para aparecer.
+
+**Gitea**
+
+- Testado só em instância local (28.5), ainda não em uma de produção. Versões sem os endpoints de
+  resposta, de resolução de thread ou de jobs do Actions não terão essas funções.
+- Uma instância de Gitea por vez.
+- A API não diz se um PR não mesclável tem conflito ou ainda está sendo verificado; a saída avisa. Todo
+  rascunho aparece com `mergeable=unknown`.
+- Não entram no veredito as regras que a API do branch não expõe, como aprovação obsoleta e arquivos
+  protegidos. Nesses casos pode sair `PRONTO` e o Gitea recusar o merge.
+- As threads são agrupadas por arquivo e linha: duas conversas na mesma linha aparecem como uma. Ela conta
+  como resolvida quando qualquer comentário dela está resolvido.
+- Sem GraphQL, uma consulta faz várias chamadas REST internas, incluindo uma por review (até 8 em paralelo).
+
+**Volume**
+
+- Checks: até 2.000 no GitHub e 1.000 no Gitea.
+- GitHub: até 100 threads e os últimos 100 comentários e 100 reviews. Gitea: até 500 comentários e 500
+  reviews. Passou disso, a saída avisa.
+- `list`: 30 PRs por padrão, no máximo 100 no GitHub e 50 no Gitea, sem avisar que há mais. No Gitea, a
+  lista não traz checks nem review.
+
+**Logs**
+
+- Só GitHub Actions e Gitea Actions. Checks de outros CIs aparecem com o link e uma nota.
+- Até 3 logs por chamada, lidos do último 1 MiB de cada um.
