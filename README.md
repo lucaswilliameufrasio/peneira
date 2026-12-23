@@ -20,7 +20,18 @@ threads abertas (12):
 Repare no veredito: o GitHub diz `CLEAN`, mas há 12 achados abertos. Um `gh pr view --json mergeStateStatus`
 diria "pode mesclar".
 
-## Por que existe
+## Para que serve
+
+- **Antes de mesclar:** saber se falta algo, mesmo quando a plataforma libera o botão.
+- **Ao responder uma revisão:** ler só os comentários abertos, com arquivo e linha, e responder ou resolver cada um.
+- **Quando o CI falha:** ver o trecho do log com o erro, sem baixar o log inteiro.
+- **Ao começar o dia:** listar os PRs abertos de um repositório, um por linha.
+
+## O que resolve
+
+Um agente que consulta PRs pelos servidores MCP oficiais faz várias chamadas e recebe muito texto que não
+muda a decisão. Isso gasta tokens e limite de API, e ainda pode esconder o que falta. A peneira junta tudo
+em uma resposta curta.
 
 Medido contra os servidores MCP oficiais (`github-mcp-server` v2.4.1 e `gitea-mcp-server`), nos mesmos PRs
 (detalhes em [docs/benchmark.md](docs/benchmark.md)):
@@ -34,6 +45,11 @@ Medido contra os servidores MCP oficiais (`github-mcp-server` v2.4.1 e `gitea-mc
 | listar PRs abertos | 12k–45k | ~1k |
 | por que o check falhou? | 2 chamadas · 4.1k (com `tail_lines=40`; 29.8k no padrão), sem o erro | **1 chamada · 1.7k, com o erro** |
 | mesma consulta repetida 10× em 20s | 10× a API | **1×** (cache de 30s) |
+
+## Por que "Peneira"?
+
+Peneira é o utensílio que separa o que interessa do resto. No Pará, a de fibra vegetal se chama urupema.
+Aqui ela faz isso com o pull request: o que não muda a decisão fica de fora, o que falta resolver passa.
 
 ## Tools (MCP) e comandos (CLI)
 
